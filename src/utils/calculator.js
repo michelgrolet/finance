@@ -120,6 +120,15 @@ export function simulate({
     pno,
     managementFees,
     gli,
+    maintenanceRate = 0.8,
+    vacancyRate = 5,
+    reinvestRentSavings = true,
+    plannedExitYear = 20,
+    agentFeesOnSale = 4,
+    pfu = 30,
+    etfSelection = 'MSCI World – IWDA',
+    renovDeductible = 0,
+    renovCapitalizable = 0,
     mortgageRate = 3.8,
     mortgageTerm,
     insuranceRate = 0.25
@@ -188,6 +197,8 @@ export function simulate({
     });
 
     for (let year = 1; year <= years; year++) {
+      const annualMortgagePayment = year <= term ? monthlyPayment * 12 : 0;
+      
       // 1. Stocks
       currentStocks = currentStocks * (1 + r_s);
 
@@ -198,16 +209,17 @@ export function simulate({
       const currentTaxeFoncier = taxeFoncier * Math.pow(1 + taxeFoncierEscalation/100, year);
       const currentCopro = coproCharges * 12 * Math.pow(1 + inf, year); // Assume grows with CPI
       const nonRecoverableCopro = currentCopro * (1 - recoverablePercent/100);
-      const currentMaintenance = (p * 0.008) * Math.pow(1 + maintenanceInflation/100, year);
+      const currentMaintenance = (p * (maintenanceRate / 100)) * Math.pow(1 + maintenanceInflation/100, year);
       
-      const runningCosts = currentTaxeFoncier + nonRecoverableCopro + pno + currentMaintenance + (currentYearRent * managementFees/100) + (gli ? currentYearRent * 0.03 : 0);
+      const liveinRunningCosts = currentTaxeFoncier + nonRecoverableCopro + pno + currentMaintenance;
+      const rentalRunningCosts = liveinRunningCosts + (currentYearRent * managementFees/100) + (gli ? currentYearRent * 0.03 : 0);
       
       // Tax calculation for this year under both regimes
       const microTaxBase = currentYearRent * 0.70; 
       const microTax = microTaxBase * (tmi + 0.172);
       
       const interestThisYear = schedule.slice((year-1)*12, year*12).reduce((sum, m) => sum + m.interest, 0);
-      const totalDeductions = interestThisYear + runningCosts + annualInsurance;
+      const totalDeductions = interestThisYear + rentalRunningCosts + annualInsurance;
       const netFoncier = currentYearRent - totalDeductions;
       
       let reelTax = 0;
@@ -278,34 +290,39 @@ export function simulate({
       const appliedTax = chosenRegime === 'reel' ? reelTax : microTax;
       const appliedSaving = chosenRegime === 'reel' ? taxSaving : 0;
       
-      const netCashFlow = currentYearRent - runningCosts - annualMortgagePayment - annualInsurance - appliedTax + appliedSaving;
+      const netCashFlow = currentYearRent - rentalRunningCosts - annualMortgagePayment - annualInsurance - appliedTax + appliedSaving;
       
       accumulatedRentalBasis += netCashFlow;
-      accumulatedRentalCash = accumulatedRentalCash * (1 + r_s) + netCashFlow;
+      if (accumulatedRentalCash > 0) {
+          accumulatedRentalCash = accumulatedRentalCash * (1 + r_s) + netCashFlow;
+      } else {
+          accumulatedRentalCash = accumulatedRentalCash * (1 + mRate) + netCashFlow;
+      }
 
       const remainingLoan = schedule[year * 12 - 1]?.remainingBalance || 0;
-      const rawGain = currentPropValue - (p + notaryFees + 0.04 * currentPropValue);
+      const saleProceeds = currentPropValue * (1 - agentFeesOnSale / 100);
+      const rawGain = saleProceeds - (p + notaryFees);
       const gainTax = calculateCapitalGainsTax(Math.max(0, rawGain), year);
       
       const rentalCashGains = accumulatedRentalCash - accumulatedRentalBasis;
       const netRentalCash = accumulatedRentalCash - (rentalCashGains > 0 ? rentalCashGains * 0.30 : 0);
       
-      const rentalWealth = currentPropValue - remainingLoan + netRentalCash - gainTax;
+      const rentalWealth = currentPropValue - remainingLoan + netRentalCash - (year === years ? gainTax : 0);
 
       // 3. Live-in
       const rentSaved = currentYearRent;
-      const liveinNetCashFlow = rentSaved - annualMortgagePayment - runningCosts - annualInsurance;
+      const liveinNetCashFlow = rentSaved - annualMortgagePayment - liveinRunningCosts - annualInsurance;
       
       accumulatedLiveinBasis += liveinNetCashFlow;
 
       rentalSummary.totalRent += currentYearRent;
-      rentalSummary.totalCosts += runningCosts;
+      rentalSummary.totalCosts += rentalRunningCosts;
       rentalSummary.totalInterest += interestThisYear;
       rentalSummary.totalTax += appliedTax;
       rentalSummary.totalSaving += appliedSaving;
       
       liveinSummary.totalRentSaved += rentSaved;
-      liveinSummary.totalCosts += runningCosts;
+      liveinSummary.totalCosts += liveinRunningCosts;
       liveinSummary.totalInterest += interestThisYear;
       accumulatedLiveinCash = accumulatedLiveinCash * (1 + r_s) + liveinNetCashFlow;
       
